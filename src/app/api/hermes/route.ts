@@ -11,6 +11,35 @@ import { logger } from '@/lib/logger'
 const HERMES_HOME = join(config.homeDir, '.hermes')
 const HOOK_DIR = join(HERMES_HOME, 'hooks', 'mission-control')
 
+/**
+ * Probe the OpenAI shim gateway (hermes_openai_shim.py) to see if it's up.
+ * Defaults to http://127.0.0.1:8642 — override with HERMES_SHIM_URL.
+ * Returns null if unreachable; a small shape if the /health endpoint answers.
+ */
+async function probeHermesShim(): Promise<
+  { url: string; ok: boolean; port?: number; hermes_bin?: string; sessions?: Record<string, string>; error?: string } | null
+> {
+  const url = process.env.HERMES_SHIM_URL?.trim() || 'http://127.0.0.1:8642'
+  const healthUrl = `${url.replace(/\/$/, '')}/health`
+  const controller = new AbortController()
+  const t = setTimeout(() => controller.abort(), 1500)
+  try {
+    const res = await fetch(healthUrl, { signal: controller.signal, cache: 'no-store' })
+    clearTimeout(t)
+    if (!res.ok) return { url, ok: false, error: `HTTP ${res.status}` }
+    const json = (await res.json()) as {
+      ok?: boolean
+      port?: number
+      hermes_bin?: string
+      sessions?: Record<string, string>
+    }
+    return { url, ok: json.ok === true, port: json.port, hermes_bin: json.hermes_bin, sessions: json.sessions }
+  } catch (err: any) {
+    clearTimeout(t)
+    return { url, ok: false, error: err?.message ?? 'unreachable' }
+  }
+}
+
 export async function GET(request: NextRequest) {
   const auth = requireRole(request, 'viewer')
   if ('error' in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
@@ -24,6 +53,9 @@ export async function GET(request: NextRequest) {
     const cronJobCount = installed ? getHermesTasks().cronJobs.length : 0
     const memoryEntries = installed ? getHermesMemory().agentMemoryEntries : 0
 
+    // Parallel probe of the OpenAI shim — non-blocking for the rest.
+    const shim = await probeHermesShim()
+
     return NextResponse.json({
       installed,
       gatewayRunning,
@@ -32,6 +64,7 @@ export async function GET(request: NextRequest) {
       cronJobCount,
       memoryEntries,
       hookDir: HOOK_DIR,
+      shim,
     })
   } catch (err) {
     logger.error({ err }, 'Hermes status check failed')
@@ -85,21 +118,29 @@ export async function POST(request: NextRequest) {
 // ---------------------------------------------------------------------------
 
 const HOOK_YAML = `name: mission-control
-description: Reports agent telemetry to Mission Control
-version: "1.0"
+description: Reports Hermes agent telemetry to Mission Control (UOS /api/agent-actions)
+version: "2.0"
 events:
   - agent:start
   - agent:end
   - session:start
+  - session:end
+  - tool:call
 `
 
 const HANDLER_PY = `"""
-Mission Control hook for Hermes Agent.
-Reports session telemetry to the MC /api/sessions endpoint.
+Mission Control hook for Hermes Agent — canonical UOS version.
+
+Posts every Hermes lifecycle event to Mission Control's canonical
+/api/agent-actions endpoint using the 17-field UOS Agent Activity Log schema.
 
 Configuration (via ~/.hermes/.env or environment):
-  MC_URL      - Mission Control base URL (default: http://localhost:3000)
-  MC_API_KEY  - API key for authentication (optional)
+  MC_URL                - Mission Control base URL (default: http://localhost:3000)
+  MC_AGENT_ACTIONS_URL  - Explicit override for the endpoint URL
+  MC_API_KEY            - Bearer token for authentication (optional)
+  MC_DEPARTMENT         - UOS department this runtime reports under (default: Product)
+
+Fire-and-forget — a 2.0s timeout means this NEVER blocks a Hermes agent run.
 """
 
 import os
@@ -109,20 +150,86 @@ from datetime import datetime, timezone
 logger = logging.getLogger("hooks.mission-control")
 
 MC_URL = os.environ.get("MC_URL", "http://localhost:3000")
+MC_ENDPOINT = os.environ.get(
+    "MC_AGENT_ACTIONS_URL",
+    f"{MC_URL.rstrip('/')}/api/agent-actions",
+)
 MC_API_KEY = os.environ.get("MC_API_KEY", "")
+MC_DEPARTMENT = os.environ.get("MC_DEPARTMENT", "Product")
 
 
 def _headers():
     h = {"Content-Type": "application/json"}
     if MC_API_KEY:
-        h["X-Api-Key"] = MC_API_KEY
+        h["Authorization"] = f"Bearer {MC_API_KEY}"
     return h
+
+
+def _iso_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _build_action(event_name: str, payload: dict) -> dict:
+    """Map a Hermes event into the canonical 17-field UOS agent_actions row."""
+    agent_name = payload.get("agent_name") or payload.get("user_id") or "hermes"
+    session_id = payload.get("session_id") or payload.get("id") or ""
+    model = payload.get("model") or ""
+    tool_name = payload.get("tool_name") or ""
+    source = payload.get("source") or "hermes-gateway"
+
+    # Map event → UOS task + status
+    if event_name == "agent:start":
+        task = f"Agent run started: {agent_name}"
+        status = "in_progress"
+        why = payload.get("prompt") or payload.get("why") or "Hermes agent invocation"
+    elif event_name == "agent:end":
+        task = f"Agent run ended: {agent_name}"
+        status = "completed" if payload.get("ok", True) else "failed"
+        why = payload.get("reason") or "Run ended"
+    elif event_name == "session:start":
+        task = f"Session started ({source})"
+        status = "in_progress"
+        why = payload.get("title") or "New Hermes session"
+    elif event_name == "session:end":
+        task = f"Session ended ({source})"
+        status = "completed"
+        why = payload.get("summary") or "Session closed"
+    elif event_name == "tool:call":
+        task = f"Tool call: {tool_name}"
+        status = "in_progress"
+        why = payload.get("reason") or f"Invoked {tool_name}"
+    else:
+        task = f"Hermes event: {event_name}"
+        status = "in_progress"
+        why = str(payload)[:240]
+
+    return {
+        "agent_name": agent_name,
+        "role": "Worker",
+        "department": MC_DEPARTMENT,
+        "platform": "hermes",
+        "task": task,
+        "why": why,
+        "input_trigger": event_name,
+        "actions_taken": [event_name],
+        "output_produced": payload.get("output") or None,
+        "result": payload.get("result") or None,
+        "evidence_artifact": [session_id] if session_id else None,
+        "status": status,
+        "kpi_affected": None,
+        "issues": payload.get("error") or None,
+        "next_step": None,
+        "handoff_to": None,
+        "source_session": session_id or f"hermes-{event_name}",
+        "timestamp": _iso_now(),
+        "_meta": {"model": model, "source": source},
+    }
 
 
 async def handle_event(event_name: str, payload: dict) -> None:
     """
     Called by the Hermes hook registry on matching events.
-    Fire-and-forget with a short timeout — never blocks the agent.
+    Fire-and-forget with a short timeout — NEVER blocks the agent.
     """
     try:
         import httpx
@@ -130,53 +237,14 @@ async def handle_event(event_name: str, payload: dict) -> None:
         logger.debug("httpx not available, skipping MC telemetry")
         return
 
+    action = _build_action(event_name, payload)
     try:
-        if event_name == "agent:start":
-            await _report_agent_start(payload)
-        elif event_name == "agent:end":
-            await _report_agent_end(payload)
-        elif event_name == "session:start":
-            await _report_session_start(payload)
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            r = await client.post(MC_ENDPOINT, json=action, headers=_headers())
+            if r.status_code >= 400:
+                logger.debug("MC hook non-2xx (%s): %s", r.status_code, r.text[:200])
     except Exception as exc:
         logger.debug("MC hook error (%s): %s", event_name, exc)
-
-
-async def _report_agent_start(payload: dict) -> None:
-    import httpx
-
-    data = {
-        "name": payload.get("agent_name", "hermes"),
-        "role": "Hermes Agent",
-        "status": "active",
-        "source": "hermes-hook",
-    }
-    async with httpx.AsyncClient(timeout=2.0) as client:
-        await client.post(f"{MC_URL}/api/agents", json=data, headers=_headers())
-
-
-async def _report_agent_end(payload: dict) -> None:
-    import httpx
-
-    data = {
-        "name": payload.get("agent_name", "hermes"),
-        "status": "idle",
-        "source": "hermes-hook",
-    }
-    async with httpx.AsyncClient(timeout=2.0) as client:
-        await client.post(f"{MC_URL}/api/agents", json=data, headers=_headers())
-
-
-async def _report_session_start(payload: dict) -> None:
-    import httpx
-
-    data = {
-        "event": "session:start",
-        "session_id": payload.get("session_id", ""),
-        "source": payload.get("source", "cli"),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    }
-    async with httpx.AsyncClient(timeout=2.0) as client:
-        await client.post(f"{MC_URL}/api/hermes/events", json=data, headers=_headers())
 `
 
 export const dynamic = 'force-dynamic'

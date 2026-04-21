@@ -37,9 +37,9 @@ export async function GET(request: Request) {
     switch (action) {
       case 'status': {
         try {
-          const res = await gatewayFetch('/api/status')
+          const res = await gatewayFetch('/health')
           const data = await res.json()
-          return NextResponse.json(data)
+          return NextResponse.json({ ...data, gatewayReachable: true })
         } catch (err) {
           logger.warn({ err }, 'debug: gateway unreachable for status')
           return NextResponse.json({ gatewayReachable: false })
@@ -48,7 +48,7 @@ export async function GET(request: Request) {
 
       case 'health': {
         try {
-          const res = await gatewayFetch('/api/health')
+          const res = await gatewayFetch('/health')
           const data = await res.json()
           return NextResponse.json(data)
         } catch (err) {
@@ -59,7 +59,7 @@ export async function GET(request: Request) {
 
       case 'models': {
         try {
-          const res = await gatewayFetch('/api/models')
+          const res = await gatewayFetch('/models')
           const data = await res.json()
           return NextResponse.json(data)
         } catch (err) {
@@ -71,7 +71,7 @@ export async function GET(request: Request) {
       case 'heartbeat': {
         const start = performance.now()
         try {
-          const res = await gatewayFetch('/api/heartbeat', { timeoutMs: 3000 })
+          const res = await gatewayFetch('/heartbeat', { timeoutMs: 3000 })
           const latencyMs = Math.round(performance.now() - start)
           const ok = res.ok
           return NextResponse.json({ ok, latencyMs, timestamp: Date.now() })
@@ -114,8 +114,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'method must be GET or POST' }, { status: 400 })
   }
 
-  if (!path || typeof path !== 'string' || !path.startsWith('/api/')) {
-    return NextResponse.json({ error: 'path must start with /api/' }, { status: 400 })
+  if (!path || typeof path !== 'string' || !path.startsWith('/')) {
+    return NextResponse.json({ error: 'path must start with /' }, { status: 400 })
   }
 
   try {

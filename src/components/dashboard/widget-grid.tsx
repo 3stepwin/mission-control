@@ -16,8 +16,21 @@ import { GithubSignalWidget } from './widgets/github-signal-widget'
 import { SecurityAuditWidget } from './widgets/security-audit-widget'
 import { MaintenanceWidget } from './widgets/maintenance-widget'
 import { QuickActionsWidget } from './widgets/quick-actions-widget'
+import { RevenueGoalWidget } from './widgets/revenue-goal-widget'
+import { AgentFleetWidget } from './widgets/agent-fleet-widget'
+import { ModelRoutingWidget } from './widgets/model-routing-widget'
+import { BlockersWidget } from './widgets/blockers-widget'
+import { PipelineWidget } from './widgets/pipeline-widget'
+import { ActionFeedWidget } from './widgets/action-feed-widget'
+import { ClawTeamWidget } from './widgets/clawteam-widget'
+import { ToolsInventoryWidget } from './widgets/tools-inventory-widget'
+import { PlanWidget } from './widgets/plan-widget'
+import { HierarchyWidget } from './widgets/hierarchy-widget'
+import { DepartmentLanesWidget } from './widgets/department-lanes-widget'
+import { HermesGatewayWidget } from './widgets/hermes-gateway-widget'
 
 const WIDGET_COMPONENTS: Record<string, React.ComponentType<{ data: DashboardData }>> = {
+  'blockers': BlockersWidget,
   'metric-cards': MetricCardsWidget,
   'runtime-health': RuntimeHealthWidget,
   'gateway-health': GatewayHealthWidget,
@@ -28,6 +41,17 @@ const WIDGET_COMPONENTS: Record<string, React.ComponentType<{ data: DashboardDat
   'security-audit': SecurityAuditWidget,
   'maintenance': MaintenanceWidget,
   'quick-actions': QuickActionsWidget,
+  'revenue-goal': RevenueGoalWidget,
+  'agent-fleet': AgentFleetWidget,
+  'model-routing': ModelRoutingWidget,
+  'pipeline': PipelineWidget,
+  'action-feed': ActionFeedWidget,
+  'clawteam': ClawTeamWidget,
+  'tools-inventory': ToolsInventoryWidget,
+  'launch-plan': PlanWidget,
+  'hierarchy': HierarchyWidget,
+  'department-lanes': DepartmentLanesWidget,
+  'hermes-gateway': HermesGatewayWidget,
 }
 
 // Map widget defaultSize to CSS grid column spans

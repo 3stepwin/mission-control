@@ -30,4 +30,5 @@ if [[ -d "$SOURCE_PUBLIC_DIR" ]]; then
 fi
 
 cd "$STANDALONE_DIR"
+export MISSION_CONTROL_DATA_DIR="$PROJECT_ROOT/.data"
 exec node server.js

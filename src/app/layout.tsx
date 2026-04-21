@@ -52,8 +52,8 @@ export const viewport: Viewport = {
 }
 
 export const metadata: Metadata = {
-  title: 'Mission Control',
-  description: 'OpenClaw Agent Orchestration Dashboard',
+  title: 'HIVE OS',
+  description: 'AI Agent Operations',
   metadataBase,
   icons: {
     icon: [
@@ -64,20 +64,20 @@ export const metadata: Metadata = {
     shortcut: ['/icon.png'],
   },
   openGraph: {
-    title: 'Mission Control',
-    description: 'OpenClaw Agent Orchestration Dashboard',
-    images: [{ url: '/brand/mc-logo-512.png', width: 512, height: 512, alt: 'Mission Control logo' }],
+    title: 'HIVE OS',
+    description: 'AI Agent Operations',
+    images: [{ url: '/brand/mc-logo-512.png', width: 512, height: 512, alt: 'HIVE OS logo' }],
   },
   twitter: {
     card: 'summary',
-    title: 'Mission Control',
-    description: 'OpenClaw Agent Orchestration Dashboard',
+    title: 'HIVE OS',
+    description: 'AI Agent Operations',
     images: ['/brand/mc-logo-512.png'],
   },
   appleWebApp: {
     capable: true,
     statusBarStyle: 'black-translucent',
-    title: 'Mission Control',
+    title: 'HIVE OS',
   },
 }
 
@@ -97,6 +97,7 @@ export default async function RootLayout({
             Content is a static string literal — no user input, no XSS vector. */}
         <script
           nonce={nonce}
+          suppressHydrationWarning
           dangerouslySetInnerHTML={{
             __html: `(function(){try{var t=localStorage.getItem('theme')||'void';var light=['light','paper'];if(light.indexOf(t)===-1)document.documentElement.classList.add('dark')}catch(e){}})()`,
           }}

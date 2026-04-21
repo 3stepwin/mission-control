@@ -56,7 +56,7 @@
     --card-foreground: 210 20% 92%;
     --popover: 220 30% 8%;
     --popover-foreground: 210 20% 92%;
-    --primary: 187 82% 53%;
+    --primary: 40 100% 47%;
     --primary-foreground: 220 30% 6%;
     --secondary: 220 25% 11%;
     --secondary-foreground: 210 20% 92%;
@@ -68,10 +68,10 @@
     --destructive-foreground: 0 0% 98%;
     --border: 220 20% 14%;
     --input: 220 20% 14%;
-    --ring: 187 82% 53%;
+    --ring: 40 100% 47%;
 
     /* Void accent colors */
-    --void-cyan: 187 82% 53%;
+    --void-cyan: 40 100% 47%;
     --void-mint: 160 60% 52%;
     --void-amber: 38 92% 50%;
     --void-violet: 263 90% 66%;

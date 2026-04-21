@@ -1268,6 +1268,106 @@ const migrations: Migration[] = [
     up(db: Database.Database) {
       db.exec(`ALTER TABLE agents ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0`)
     }
+  },
+  // -------------------------------------------------------------------------
+  // Universal Agent Operating System (UOS) contract migrations
+  // Source of truth: /Users/minihive/HIVE-AGENTS/UNIVERSAL-AGENT-OPERATING-SYSTEM.md
+  // Adds the canonical 6-department taxonomy, 5-level hierarchy (Owner→Governor→Chief→Lead→Worker),
+  // the 7-status enum, the Agent Activity Log schema, and the required task fields.
+  // -------------------------------------------------------------------------
+  {
+    id: '043_uos_agent_actions',
+    up(db: Database.Database) {
+      // Canonical Agent Activity Log table. Mirrors §6/§8 of UNIVERSAL-AGENT-OPERATING-SYSTEM.md.
+      // This replaces the Supabase-only proxy path that was returning 502 and gives
+      // the cockpit a local source of truth that can mirror to Supabase best-effort.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS agent_actions (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          timestamp INTEGER NOT NULL DEFAULT (unixepoch()),
+          agent_name TEXT NOT NULL,
+          role TEXT,
+          department TEXT,
+          platform TEXT,
+          task TEXT NOT NULL,
+          why TEXT,
+          input_trigger TEXT,
+          actions_taken TEXT,
+          output_produced TEXT,
+          result TEXT,
+          evidence_artifact TEXT,
+          status TEXT NOT NULL DEFAULT 'in_progress',
+          kpi_affected TEXT,
+          issues TEXT,
+          next_step TEXT,
+          handoff_to TEXT,
+          source_session TEXT,
+          created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+          CHECK (status IN ('queued','in_progress','blocked','completed','failed','needs_review','handed_off'))
+        )
+      `)
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_agent_actions_agent_name ON agent_actions(agent_name)`)
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_agent_actions_department ON agent_actions(department)`)
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_agent_actions_status ON agent_actions(status)`)
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_agent_actions_created_at ON agent_actions(created_at)`)
+    }
+  },
+  {
+    id: '044_uos_agent_identity',
+    up(db: Database.Database) {
+      // Canonical Agent Identity Fields. Mirrors §13 of UNIVERSAL-AGENT-OPERATING-SYSTEM.md.
+      // All columns nullable so existing rows don't break; plugin_post.py and
+      // /api/agents/register can fill them progressively.
+      db.exec(`ALTER TABLE agents ADD COLUMN department TEXT`)
+      db.exec(`ALTER TABLE agents ADD COLUMN hierarchy_level TEXT`)
+      db.exec(`ALTER TABLE agents ADD COLUMN reports_to TEXT`)
+      db.exec(`ALTER TABLE agents ADD COLUMN responsible_for TEXT`)
+      db.exec(`ALTER TABLE agents ADD COLUMN not_responsible_for TEXT`)
+      db.exec(`ALTER TABLE agents ADD COLUMN primary_kpis TEXT`)
+      db.exec(`ALTER TABLE agents ADD COLUMN required_outputs TEXT`)
+      db.exec(`ALTER TABLE agents ADD COLUMN default_status_format TEXT`)
+      db.exec(`ALTER TABLE agents ADD COLUMN handoff_targets TEXT`)
+      db.exec(`ALTER TABLE agents ADD COLUMN platform TEXT`)
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_agents_department ON agents(department)`)
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_agents_hierarchy_level ON agents(hierarchy_level)`)
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_agents_reports_to ON agents(reports_to)`)
+    }
+  },
+  {
+    id: '045_uos_task_canonical_fields',
+    up(db: Database.Database) {
+      // Extend tasks with canonical UOS Task Card fields (§9) so Kanban rows
+      // can carry why / next_step / handoff_to / department / evidence /
+      // kpi_affected. Status column keeps legacy values; a soft alias map
+      // lives in src/lib/uos.ts (mapLegacyStatus) so the 7-UOS statuses are
+      // authoritative going forward.
+      db.exec(`ALTER TABLE tasks ADD COLUMN department TEXT`)
+      db.exec(`ALTER TABLE tasks ADD COLUMN why TEXT`)
+      db.exec(`ALTER TABLE tasks ADD COLUMN next_step TEXT`)
+      db.exec(`ALTER TABLE tasks ADD COLUMN handoff_to TEXT`)
+      db.exec(`ALTER TABLE tasks ADD COLUMN evidence TEXT`)
+      db.exec(`ALTER TABLE tasks ADD COLUMN kpi_affected TEXT`)
+      db.exec(`ALTER TABLE tasks ADD COLUMN owner_role TEXT`)
+      db.exec(`ALTER TABLE tasks ADD COLUMN hierarchy_level TEXT`)
+      // Map legacy task statuses to the 7-UOS statuses while preserving history.
+      // inbox/assigned → queued, in_progress stays, quality_review → needs_review,
+      // review → needs_review, done → completed. Legacy values survive in
+      // `metadata` JSON under `legacy_status` for audit.
+      db.exec(`
+        UPDATE tasks
+        SET metadata = COALESCE(json_set(COALESCE(metadata,'{}'), '$.legacy_status', status), '{}'),
+            status = CASE status
+              WHEN 'inbox' THEN 'queued'
+              WHEN 'assigned' THEN 'queued'
+              WHEN 'review' THEN 'needs_review'
+              WHEN 'quality_review' THEN 'needs_review'
+              WHEN 'done' THEN 'completed'
+              ELSE status
+            END
+        WHERE status IN ('inbox','assigned','review','quality_review','done')
+      `)
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_tasks_department ON tasks(department)`)
+    }
   }
 ]
 
