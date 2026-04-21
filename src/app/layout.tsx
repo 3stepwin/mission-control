@@ -67,9 +67,11 @@ export const metadata: Metadata = {
     title: 'HIVE OS',
     description: 'AI Agent Operations',
     images: [{ url: '/brand/mc-logo-512.png', width: 512, height: 512, alt: 'HIVE OS logo' }],
+    type: 'website',
+    siteName: 'HIVE OS',
   },
   twitter: {
-    card: 'summary',
+    card: 'summary_large_image',
     title: 'HIVE OS',
     description: 'AI Agent Operations',
     images: ['/brand/mc-logo-512.png'],

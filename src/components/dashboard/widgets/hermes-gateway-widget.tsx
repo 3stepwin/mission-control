@@ -22,6 +22,15 @@
 
 import { useCallback, useEffect, useState } from 'react'
 
+interface HermesShim {
+  url: string
+  ok: boolean
+  port?: number
+  hermes_bin?: string
+  sessions?: Record<string, string>
+  error?: string
+}
+
 interface HermesStatus {
   installed: boolean
   gatewayRunning: boolean
@@ -30,6 +39,7 @@ interface HermesStatus {
   cronJobCount: number
   memoryEntries: number
   hookDir?: string
+  shim?: HermesShim | null
 }
 
 type StatusTone = 'green' | 'amber' | 'red' | 'grey'
@@ -134,6 +144,14 @@ export function HermesGatewayWidget() {
   const installedTone: StatusTone = status?.installed ? 'green' : 'red'
   const gatewayTone: StatusTone = status?.gatewayRunning ? 'green' : status?.installed ? 'amber' : 'grey'
   const hookTone: StatusTone = status?.hookInstalled ? 'green' : 'amber'
+  const shimTone: StatusTone = status?.shim?.ok ? 'green' : status?.shim ? 'red' : 'grey'
+  const shimValue = status?.shim?.ok
+    ? `up${status.shim.port ? ` :${status.shim.port}` : ''}`
+    : status?.shim?.error
+      ? status.shim.error.length > 28
+        ? status.shim.error.slice(0, 25) + '…'
+        : status.shim.error
+      : 'unknown'
 
   const canInstall = !!status?.installed && !status?.hookInstalled
   const canUninstall = !!status?.hookInstalled
@@ -172,6 +190,11 @@ export function HermesGatewayWidget() {
                 label="MC hook"
                 value={status.hookInstalled ? 'installed' : 'not installed'}
                 tone={hookTone}
+              />
+              <StatusRow
+                label="OpenAI shim (:8642)"
+                value={shimValue}
+                tone={shimTone}
               />
             </div>
 

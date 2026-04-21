@@ -10,6 +10,51 @@ export interface DashboardWidget {
 
 export const WIDGET_CATALOG: DashboardWidget[] = [
   {
+    id: 'briefing-bar',
+    label: 'Briefing Bar',
+    description: 'At-a-glance operational summary — what needs attention now',
+    category: 'metrics',
+    modes: ['local', 'full'],
+    defaultSize: 'full',
+    component: 'BriefingBarWidget',
+  },
+  {
+    id: 'activity-timeline',
+    label: 'Activity Timeline',
+    description: 'Real-time mission log — agent events, task updates, errors',
+    category: 'events',
+    modes: ['local', 'full'],
+    defaultSize: 'md',
+    component: 'ActivityTimelineWidget',
+  },
+  {
+    id: 'fleet-status',
+    label: 'Fleet Status',
+    description: 'Per-runtime activity sparklines, session counts, and cost',
+    category: 'sessions',
+    modes: ['local', 'full'],
+    defaultSize: 'md',
+    component: 'FleetStatusWidget',
+  },
+  {
+    id: 'task-pipeline',
+    label: 'Task Pipeline',
+    description: 'Visual task flow — inbox to done with bottleneck highlighting',
+    category: 'tasks',
+    modes: ['local', 'full'],
+    defaultSize: 'full',
+    component: 'TaskPipelineWidget',
+  },
+  {
+    id: 'system-health',
+    label: 'System Health',
+    description: 'Compact health bar — CPU, memory, disk, uptime (expandable)',
+    category: 'health',
+    modes: ['local', 'full'],
+    defaultSize: 'full',
+    component: 'SystemHealthWidget',
+  },
+  {
     id: 'blockers',
     label: 'Blockers',
     description: 'Critical blockers that need immediate attention',
@@ -20,7 +65,7 @@ export const WIDGET_CATALOG: DashboardWidget[] = [
   },
   {
     id: 'metric-cards',
-    label: 'Key Metrics',
+    label: 'Key Metrics (Classic)',
     description: 'Top-line stats — sessions, load, tokens, cost',
     category: 'metrics',
     modes: ['local', 'full'],
@@ -210,6 +255,12 @@ export const WIDGET_CATALOG: DashboardWidget[] = [
 ]
 
 export const LOCAL_DEFAULT_LAYOUT = [
+  'briefing-bar',
+  'activity-timeline',
+  'fleet-status',
+  'task-pipeline',
+  'system-health',
+  'quick-actions',
   'launch-plan',
   'blockers',
   'revenue-goal',
@@ -228,10 +279,15 @@ export const LOCAL_DEFAULT_LAYOUT = [
   'event-stream',
   'task-flow',
   'github-signal',
-  'quick-actions',
 ]
 
 export const GATEWAY_DEFAULT_LAYOUT = [
+  'briefing-bar',
+  'activity-timeline',
+  'fleet-status',
+  'task-pipeline',
+  'system-health',
+  'quick-actions',
   'launch-plan',
   'blockers',
   'revenue-goal',
@@ -250,7 +306,6 @@ export const GATEWAY_DEFAULT_LAYOUT = [
   'task-flow',
   'security-audit',
   'maintenance',
-  'quick-actions',
 ]
 
 export function getDefaultLayout(mode: 'local' | 'full'): string[] {

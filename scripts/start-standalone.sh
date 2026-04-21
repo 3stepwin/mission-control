@@ -30,5 +30,31 @@ if [[ -d "$SOURCE_PUBLIC_DIR" ]]; then
 fi
 
 cd "$STANDALONE_DIR"
-export MISSION_CONTROL_DATA_DIR="$PROJECT_ROOT/.data"
-exec node server.js
+
+# Source .env if it exists (consistent with Docker entrypoint behavior)
+# NEXT_PUBLIC_* vars are already baked into the bundle at build time,
+# but server-side vars (AUTH_*, OPENCLAW_*, etc.) need this to take effect.
+if [[ -f "$PROJECT_ROOT/.env" ]]; then
+  set -a
+  . "$PROJECT_ROOT/.env"
+  set +a
+fi
+
+# HIVE data dir (overridable). Defaults to project-local .data so the fork
+# still works on fresh clones without a HIVE environment.
+export MISSION_CONTROL_DATA_DIR="${MISSION_CONTROL_DATA_DIR:-$PROJECT_ROOT/.data}"
+mkdir -p "$MISSION_CONTROL_DATA_DIR"
+
+# Next.js standalone server reads HOSTNAME/PORT to decide bind address.
+# Default to 127.0.0.1:3000 for HIVE (loopback-only, port 3000 per CLAUDE.md).
+export HOSTNAME="${HOSTNAME:-127.0.0.1}"
+export PORT="${PORT:-3000}"
+
+SERVER_FILE="$STANDALONE_DIR/server.js"
+if [[ ! -f "$SERVER_FILE" ]]; then
+  echo "error: standalone server missing at $SERVER_FILE" >&2
+  echo "run 'pnpm build' first" >&2
+  exit 1
+fi
+
+exec node "$SERVER_FILE"
