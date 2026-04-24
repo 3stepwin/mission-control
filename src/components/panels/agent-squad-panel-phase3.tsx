@@ -1,10 +1,11 @@
 'use client'
 
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { Loader } from '@/components/ui/loader'
 import { useSmartPoll } from '@/lib/use-smart-poll'
+import { useMcLiveStream, liveBadgeLabel } from '@/lib/use-mc-live-stream'
 import { createClientLogger } from '@/lib/client-logger'
 import { AgentAvatar } from '@/components/ui/agent-avatar'
 import {
@@ -166,8 +167,21 @@ export function AgentSquadPanelPhase3() {
     }
   }, [agents.length, setAgents, showHidden])
 
-  // Smart polling with visibility pause
-  useSmartPoll(fetchAgents, 30000, { enabled: autoRefresh, pauseWhenSseConnected: true })
+  // Smart polling with visibility pause. SSE drives the fast path via
+  // useMcLiveStream below; this is a 60s self-heal fallback.
+  useSmartPoll(fetchAgents, 60000, { enabled: autoRefresh, pauseWhenSseConnected: true })
+
+  // Live refetch on agent / session / paperclip signals.
+  const mcStreamHandlers = useMemo(
+    () => ({
+      'agent-update': () => { if (autoRefresh) fetchAgents() },
+      'sessions-update': () => { if (autoRefresh) fetchAgents() },
+      'paperclip-heartbeat': () => { if (autoRefresh) fetchAgents() },
+    }),
+    [autoRefresh, fetchAgents],
+  )
+  const { status: mcStreamStatus } = useMcLiveStream({ on: mcStreamHandlers })
+  const mcStreamBadge = liveBadgeLabel(mcStreamStatus)
 
   // Update agent status
   const updateAgentStatus = async (agentName: string, status: Agent['status'], activity?: string) => {
@@ -330,7 +344,19 @@ export function AgentSquadPanelPhase3() {
           </div>
         </div>
         
-        <div className="flex gap-2">
+        <div className="flex items-center gap-2">
+          <span
+            className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-widest ${
+              mcStreamBadge.tone === 'good'
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                : mcStreamBadge.tone === 'watch'
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                  : 'border-border text-muted-foreground'
+            }`}
+            title={`SSE stream: ${mcStreamStatus}`}
+          >
+            {mcStreamBadge.label}
+          </span>
           <Button
             onClick={() => setAutoRefresh(!autoRefresh)}
             variant={autoRefresh ? 'success' : 'secondary'}

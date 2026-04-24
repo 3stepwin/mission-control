@@ -97,8 +97,8 @@ export async function GET() {
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'unknown Stripe error'
     return NextResponse.json(
-      { error: `Failed to load revenue from Stripe: ${msg}` },
-      { status: 500 },
+      emptyResponse(`Stripe unavailable: ${msg}`),
+      { status: 200 },
     )
   }
 

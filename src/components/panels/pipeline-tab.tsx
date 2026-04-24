@@ -1,8 +1,55 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
+import { useMcLiveStream, liveBadgeLabel } from '@/lib/use-mc-live-stream'
+
+// ---------------------------------------------------------------------------
+// Business pipelines (authoritative source: /api/hive-cashflow)
+// ---------------------------------------------------------------------------
+
+type Tone = 'good' | 'watch' | 'bad' | 'neutral'
+
+interface BizMetric {
+  label: string
+  value: string
+  tone: Tone
+}
+
+interface BizStage {
+  name: string
+  owner: string
+  status: Tone
+  detail: string
+}
+
+interface BizPipeline {
+  id: string
+  name: string
+  price: string
+  status: 'ready' | 'watch'
+  mode: string
+  proofSurface: string
+  dailyTarget: string
+  owner: string
+  nextAction: string
+  metrics: BizMetric[]
+  stages: BizStage[]
+  blockers: string[]
+}
+
+const toneClass: Record<Tone, string> = {
+  good: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300',
+  watch: 'border-amber-500/25 bg-amber-500/10 text-amber-300',
+  bad: 'border-red-500/25 bg-red-500/10 text-red-300',
+  neutral: 'border-border bg-secondary/40 text-muted-foreground',
+}
+
+// ---------------------------------------------------------------------------
+// Workflow automation pipelines (optional, below business pipelines)
+// Source: /api/pipelines (workflow_pipelines table)
+// ---------------------------------------------------------------------------
 
 interface WorkflowTemplate {
   id: number
@@ -56,6 +103,11 @@ export function PipelineTab() {
   const [pipelines, setPipelines] = useState<Pipeline[]>([])
   const [runs, setRuns] = useState<PipelineRun[]>([])
 
+  // Business pipelines (realtor + roofer) from /api/hive-cashflow
+  const [bizPipelines, setBizPipelines] = useState<BizPipeline[]>([])
+  const [bizLoading, setBizLoading] = useState(true)
+  const [showAutomation, setShowAutomation] = useState(false)
+
   // Form state
   const [formMode, setFormMode] = useState<'hidden' | 'create' | 'edit'>('hidden')
   const [editingId, setEditingId] = useState<number | null>(null)
@@ -69,17 +121,36 @@ export function PipelineTab() {
   const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null)
 
   const fetchData = useCallback(async () => {
-    const [tRes, pRes, rRes] = await Promise.all([
+    const [bizRes, tRes, pRes, rRes] = await Promise.all([
+      fetch('/api/hive-cashflow').then(r => r.json()).catch(() => ({ pipelines: [] })),
       fetch('/api/workflows').then(r => r.json()).catch(() => ({ templates: [] })),
       fetch('/api/pipelines').then(r => r.json()).catch(() => ({ pipelines: [] })),
       fetch('/api/pipelines/run?limit=10').then(r => r.json()).catch(() => ({ runs: [] })),
     ])
+    setBizPipelines(Array.isArray(bizRes?.pipelines) ? bizRes.pipelines : [])
+    setBizLoading(false)
     setTemplates(tRes.templates || [])
     setPipelines(pRes.pipelines || [])
     setRuns(rRes.runs || [])
   }, [])
 
-  useEffect(() => { fetchData() }, [fetchData])
+  useEffect(() => {
+    fetchData()
+    // 60s fallback poll — SSE handlers below drive the fast path.
+    const id = setInterval(fetchData, 60_000)
+    return () => clearInterval(id)
+  }, [fetchData])
+
+  // SSE refresh wiring — pipeline tab cares about cashflow + outbound signals.
+  const streamHandlers = useMemo(
+    () => ({
+      'cashflow-update': () => fetchData(),
+      'outbound-send': () => fetchData(),
+    }),
+    [fetchData],
+  )
+  const { status: streamStatus } = useMcLiveStream({ on: streamHandlers })
+  const badge = liveBadgeLabel(streamStatus)
 
   // Clear result after 3s
   useEffect(() => {
@@ -205,7 +276,75 @@ export function PipelineTab() {
   const activeRuns = runs.filter(r => r.status === 'running')
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-4 p-4">
+      {/* ==================================================================
+          BUSINESS PIPELINES (authoritative: /api/hive-cashflow)
+          Realtor $1,500 + Roofer $297/$500 — owner-facing cash pipelines.
+          ================================================================== */}
+      <section className="space-y-3">
+        <div className="flex items-baseline justify-between">
+          <div>
+            <h2 className="text-lg font-semibold text-foreground">Revenue pipelines</h2>
+            <p className="text-xs text-muted-foreground">
+              Live business pipelines — source: /api/hive-cashflow.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-widest ${
+                badge.tone === 'good'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                  : badge.tone === 'watch'
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                    : 'border-border text-muted-foreground'
+              }`}
+              title={`SSE stream: ${streamStatus}`}
+            >
+              {badge.label}
+            </span>
+            <span className="text-2xs text-muted-foreground font-mono-tight">
+              {bizLoading ? 'loading…' : `${bizPipelines.length} pipeline${bizPipelines.length === 1 ? '' : 's'}`}
+            </span>
+          </div>
+        </div>
+
+        {!bizLoading && bizPipelines.length === 0 && (
+          <div className="rounded-lg border border-border bg-card/40 p-4 text-sm text-muted-foreground">
+            No business pipelines reported by /api/hive-cashflow.
+          </div>
+        )}
+
+        <div className="space-y-3">
+          {bizPipelines.map((p) => (
+            <BizPipelineCard key={p.id} pipeline={p} />
+          ))}
+        </div>
+      </section>
+
+      {/* ==================================================================
+          AUTOMATION PIPELINES (optional, collapsible)
+          Source: /api/pipelines (workflow_pipelines table). User-created
+          template-chain automation. Kept here for power users.
+          ================================================================== */}
+      <section className="space-y-3 border-t border-border pt-4">
+        <div className="flex items-baseline justify-between">
+          <div>
+            <h3 className="text-sm font-semibold text-foreground">Automation pipelines (advanced)</h3>
+            <p className="text-2xs text-muted-foreground">
+              Template-chained workflow pipelines (power users). Source: /api/pipelines.
+            </p>
+          </div>
+          <Button
+            onClick={() => setShowAutomation(v => !v)}
+            variant="ghost"
+            size="xs"
+          >
+            {showAutomation ? 'Hide' : `Show (${pipelines.length})`}
+          </Button>
+        </div>
+
+        {showAutomation && (
+          <div className="space-y-3">
       {/* Result message */}
       {result && (
         <div className={`text-xs px-2 py-1 rounded ${result.ok ? 'bg-green-500/10 text-green-400' : 'bg-red-500/10 text-red-400'}`}>
@@ -408,7 +547,90 @@ export function PipelineTab() {
           ))}
         </div>
       )}
+          </div>
+        )}
+      </section>
     </div>
+  )
+}
+
+/** Business pipeline card — mirrors HiveCashflowPanel style but condensed for /pipelines */
+function BizPipelineCard({ pipeline }: { pipeline: BizPipeline }) {
+  return (
+    <article className="rounded-xl border border-border bg-card/80 p-4 shadow-sm">
+      <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-base font-semibold text-foreground">{pipeline.name}</h3>
+            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${pipeline.status === 'ready' ? toneClass.good : toneClass.watch}`}>
+              {pipeline.status === 'ready' ? 'Ready' : 'Needs work'}
+            </span>
+            <span className="rounded-full border border-primary/25 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
+              {pipeline.price}
+            </span>
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">{pipeline.mode}</p>
+          <p className="mt-1 text-2xs text-muted-foreground">Owners: {pipeline.owner}</p>
+        </div>
+        <div className="shrink-0 text-right text-2xs text-muted-foreground">
+          <div>Daily target</div>
+          <div className="text-foreground">{pipeline.dailyTarget}</div>
+        </div>
+      </div>
+
+      {pipeline.metrics?.length > 0 && (
+        <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-5">
+          {pipeline.metrics.map((m) => (
+            <div key={`${pipeline.id}-${m.label}`} className={`rounded-lg border px-3 py-2 ${toneClass[m.tone]}`}>
+              <div className="text-[10px] uppercase tracking-wide opacity-70">{m.label}</div>
+              <div className="mt-1 font-mono-tight text-base font-semibold">{m.value}</div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {pipeline.stages?.length > 0 && (
+        <div className="mt-3 grid gap-2 md:grid-cols-2 xl:grid-cols-4">
+          {pipeline.stages.map((s) => (
+            <div key={`${pipeline.id}-${s.name}`} className={`rounded-lg border px-3 py-2 ${toneClass[s.status]}`}>
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-xs font-semibold">{s.name}</span>
+                <span className="text-2xs opacity-70">{s.owner}</span>
+              </div>
+              <p className="mt-1 text-2xs leading-snug opacity-85">{s.detail}</p>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {pipeline.blockers?.length > 0 && (
+        <div className="mt-3 rounded-lg border border-amber-500/25 bg-amber-500/5 px-3 py-2">
+          <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-300">Blockers</div>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-amber-200/90">
+            {pipeline.blockers.map((b, i) => (
+              <li key={`${pipeline.id}-blocker-${i}`}>{b}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-foreground">
+          <span className="text-2xs uppercase tracking-wide text-muted-foreground mr-1">Next:</span>
+          {pipeline.nextAction}
+        </p>
+        {pipeline.proofSurface && (
+          <a
+            href={pipeline.proofSurface}
+            target="_blank"
+            rel="noreferrer"
+            className="text-2xs underline text-primary hover:text-primary/80"
+          >
+            Proof surface ↗
+          </a>
+        )}
+      </div>
+    </article>
   )
 }
 

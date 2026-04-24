@@ -1,3 +1,4 @@
+import net from 'node:net'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireRole } from '@/lib/auth'
 import { getDatabase } from '@/lib/db'
@@ -17,6 +18,62 @@ interface GatewayEntry {
   agents_count: number
   created_at: number
   updated_at: number
+}
+
+// Cached TCP probe results so a /api/gateways burst does not hammer the port.
+type ProbeResult = { ok: boolean; ts: number }
+const probeCache = new Map<string, ProbeResult>()
+const PROBE_CACHE_MS = 5_000
+const PROBE_TIMEOUT_MS = 1_000
+// last_seen older than this is treated as "offline" regardless of stored status.
+const STALE_LAST_SEEN_SEC = 60
+
+function probeTcp(host: string, port: number): Promise<boolean> {
+  const cacheKey = `${host}:${port}`
+  const cached = probeCache.get(cacheKey)
+  if (cached && Date.now() - cached.ts < PROBE_CACHE_MS) {
+    return Promise.resolve(cached.ok)
+  }
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    const sock = new net.Socket()
+    const done = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      try { sock.destroy() } catch { /* ignore */ }
+      probeCache.set(cacheKey, { ok, ts: Date.now() })
+      resolve(ok)
+    }
+    sock.setTimeout(PROBE_TIMEOUT_MS)
+    sock.once('connect', () => done(true))
+    sock.once('timeout', () => done(false))
+    sock.once('error', () => done(false))
+    try {
+      sock.connect(port, host)
+    } catch {
+      done(false)
+    }
+  })
+}
+
+/**
+ * Honest status for a gateway row. Returns "offline" if:
+ *   - TCP probe to host:port fails (1s timeout), OR
+ *   - last_seen is older than STALE_LAST_SEEN_SEC (stored status is lying)
+ * Otherwise returns the stored status.
+ */
+async function resolveHonestStatus(gw: GatewayEntry): Promise<string> {
+  const nowSec = Math.floor(Date.now() / 1000)
+  // Fast path: stale last_seen — the DB row is out of date.
+  if (gw.last_seen !== null && nowSec - gw.last_seen > STALE_LAST_SEEN_SEC) {
+    return 'offline'
+  }
+  // No last_seen ever recorded — must probe.
+  const host = (gw.host || '').trim() || '127.0.0.1'
+  const port = Number(gw.port) || 0
+  if (!port) return 'offline'
+  const alive = await probeTcp(host, port)
+  return alive ? (gw.status || 'online') : 'offline'
 }
 
 function ensureTable(db: ReturnType<typeof getDatabase>) {
@@ -63,10 +120,15 @@ export async function GET(request: NextRequest) {
     `).run(name, host, mainPort, mainToken)
 
     const seeded = db.prepare('SELECT * FROM gateways ORDER BY is_primary DESC, name ASC').all() as GatewayEntry[]
-    return NextResponse.json({ gateways: redactTokens(seeded) })
+    const seededHonest = await Promise.all(seeded.map(async g => ({ ...g, status: await resolveHonestStatus(g) })))
+    return NextResponse.json({ gateways: redactTokens(seededHonest) })
   }
 
-  return NextResponse.json({ gateways: redactTokens(gateways) })
+  // Overlay honest status via active TCP probe + stale last_seen check.
+  // This is the fix for "DB says online but port is closed" — the UI now
+  // sees the truth so the LiveFeed / GatewayControl panels stop lying.
+  const honest = await Promise.all(gateways.map(async g => ({ ...g, status: await resolveHonestStatus(g) })))
+  return NextResponse.json({ gateways: redactTokens(honest) })
 }
 
 /**

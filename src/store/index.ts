@@ -611,7 +611,13 @@ export const useMissionControl = create<MissionControlStore>()(
     dashboardMode: 'local' as const,
     gatewayAvailable: false,
     localSessionsAvailable: false,
-    bannerDismissed: false,
+    // Persist the "No gateway detected" banner dismissal across sessions —
+    // in Local Mode (gateway intentionally off) this banner is a nag;
+    // once dismissed it should stay dismissed.
+    bannerDismissed: (() => {
+      if (typeof window === 'undefined') return false
+      try { return localStorage.getItem('mc-gateway-banner-dismissed') === 'true' } catch { return false }
+    })(),
     capabilitiesChecked: false,
     bootComplete: false,
     subscription: null,
@@ -619,7 +625,10 @@ export const useMissionControl = create<MissionControlStore>()(
     setDashboardMode: (mode) => set({ dashboardMode: mode }),
     setGatewayAvailable: (available) => set({ gatewayAvailable: available }),
     setLocalSessionsAvailable: (available) => set({ localSessionsAvailable: available }),
-    dismissBanner: () => set({ bannerDismissed: true }),
+    dismissBanner: () => {
+      try { if (typeof window !== 'undefined') localStorage.setItem('mc-gateway-banner-dismissed', 'true') } catch { /* ignore */ }
+      set({ bannerDismissed: true })
+    },
     setCapabilitiesChecked: (checked) => set({ capabilitiesChecked: checked }),
     setBootComplete: () => set({ bootComplete: true }),
     setSubscription: (sub) => set({ subscription: sub }),
