@@ -13,6 +13,7 @@ import { CostTrackerPanel } from '@/components/panels/cost-tracker-panel'
 import { TaskBoardPanel } from '@/components/panels/task-board-panel'
 import { ActivityFeedPanel } from '@/components/panels/activity-feed-panel'
 import { AgentSquadPanelPhase3 } from '@/components/panels/agent-squad-panel-phase3'
+import { AgentLaneMapPanel } from '@/components/panels/agent-lane-map-panel'
 import { AgentCommsPanel } from '@/components/panels/agent-comms-panel'
 import { StandupPanel } from '@/components/panels/standup-panel'
 import { OrchestrationBar } from '@/components/panels/orchestration-bar'
@@ -30,15 +31,19 @@ import { SuperAdminPanel } from '@/components/panels/super-admin-panel'
 import { OfficePanel } from '@/components/panels/office-panel'
 import { GitHubSyncPanel } from '@/components/panels/github-sync-panel'
 import { SkillsPanel } from '@/components/panels/skills-panel'
-import { LocalAgentsDocPanel } from '@/components/panels/local-agents-doc-panel'
 import { ChannelsPanel } from '@/components/panels/channels-panel'
 import { DebugPanel } from '@/components/panels/debug-panel'
 import { SecurityAuditPanel } from '@/components/panels/security-audit-panel'
 import { NodesPanel } from '@/components/panels/nodes-panel'
 import { ExecApprovalPanel } from '@/components/panels/exec-approval-panel'
 import { SystemMonitorPanel } from '@/components/panels/system-monitor-panel'
+import { HiveCashflowPanel } from '@/components/panels/hive-cashflow-panel'
 import { ChatPagePanel } from '@/components/panels/chat-page-panel'
 import { ChatPanel } from '@/components/chat/chat-panel'
+import { WarRoomPanel } from '@/components/panels/war-room-panel'
+import { RevenuePanel } from '@/components/panels/revenue-panel'
+import { TodayPanel } from '@/components/panels/today-panel'
+import { PipelineTab } from '@/components/panels/pipeline-tab'
 import { STORAGE_GATEWAY_URL } from '@/lib/device-identity'
 import { getPluginPanel } from '@/lib/plugins'
 import { shouldRedirectDashboardToHttps } from '@/lib/browser-security'
@@ -90,12 +95,20 @@ export default function Home() {
   const tb = useTranslations('boot')
   const tp = useTranslations('page')
   const tc = useTranslations('common')
-  const { activeTab, setActiveTab, setCurrentUser, setDashboardMode, setGatewayAvailable, setLocalSessionsAvailable, setCapabilitiesChecked, setSubscription, setDefaultOrgName, setUpdateAvailable, setOpenclawUpdate, showOnboarding, setShowOnboarding, liveFeedOpen, toggleLiveFeed, showProjectManagerModal, setShowProjectManagerModal, fetchProjects, setChatPanelOpen, bootComplete, setBootComplete, setAgents, setSessions, setProjects, setInterfaceMode, setMemoryGraphAgents, setSkillsData } = useMissionControl()
+  const { activeTab, setActiveTab, setCurrentUser, setDashboardMode, setGatewayAvailable, setLocalSessionsAvailable, setCapabilitiesChecked, setSubscription, setDefaultOrgName, setUpdateAvailable, setOpenclawUpdate, showOnboarding, setShowOnboarding, liveFeedOpen, toggleLiveFeed, showProjectManagerModal, setShowProjectManagerModal, fetchProjects, setChatPanelOpen, bootComplete, setBootComplete, setAgents, setSessions, setProjects, setInterfaceMode, setMemoryGraphAgents, setSkillsData, interfaceMode } = useMissionControl()
 
   // Sync URL → Zustand activeTab
+  // Blueprint 7: Essential mode (owner default) lands on `today` instead of the
+  // legacy `overview` dashboard. Full-mode power users still land on overview.
   const pathname = usePathname()
-  const panelFromUrl = pathname === '/' ? 'overview' : pathname.slice(1)
-  const normalizedPanel = panelFromUrl === 'sessions' ? 'chat' : panelFromUrl
+  const defaultPanel = interfaceMode === 'essential' ? 'today' : 'overview'
+  const panelFromUrl = pathname === '/' ? defaultPanel : pathname.slice(1)
+  // URL aliases — the audit bot and bookmarks use hyphenated slugs for some
+  // panels whose internal id is shorter. Normalize here so /task-board and
+  // /tasks both render the Task Board panel (was falling through to Dashboard,
+  // which made the page look "stuck on Loading cashflow cockpit").
+  const URL_ALIASES: Record<string, string> = { sessions: 'chat', 'task-board': 'tasks' }
+  const normalizedPanel = URL_ALIASES[panelFromUrl] ?? panelFromUrl
 
   useEffect(() => {
     completeNavigationTiming(pathname)
@@ -112,6 +125,9 @@ export default function Home() {
     }
     if (panelFromUrl === 'sessions') {
       router.replace('/chat')
+    }
+    if (panelFromUrl === 'task-board') {
+      router.replace('/tasks')
     }
   }, [panelFromUrl, normalizedPanel, router, setActiveTab, setChatPanelOpen])
 
@@ -479,8 +495,15 @@ export default function Home() {
   )
 }
 
+// HIVE Cashflow Operating Blueprint — 7 owner-cockpit panels shown by default
+// in Essential mode. Keep this in sync with navGroups in nav-rail.tsx and the
+// quick-nav essentialIds set in the context switcher.
+// `settings` is whitelisted so the gear icon in the context switcher stays
+// reachable without flipping to Full mode; it's hidden from the nav-rail itself
+// in Essential mode via the `essential` flag.
 const ESSENTIAL_PANELS = new Set([
-  'overview', 'agents', 'tasks', 'chat', 'activity', 'logs', 'settings',
+  'today', 'pipelines', 'agents', 'tasks', 'war-room', 'revenue', 'cashflow',
+  'settings',
 ])
 
 function ContentRouter({ tab }: { tab: string }) {
@@ -511,7 +534,7 @@ function ContentRouter({ tab }: { tab: string }) {
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => navigateToPanel('overview')}
+            onClick={() => navigateToPanel('today')}
           >
             {tp('goToOverview')}
           </Button>
@@ -521,6 +544,16 @@ function ContentRouter({ tab }: { tab: string }) {
   }
 
   switch (tab) {
+    // Blueprint 7 — owner-cockpit panels (Essential-mode-visible).
+    case 'today':
+      return <TodayPanel />
+    case 'pipelines':
+      return <PipelineTab />
+    case 'war-room':
+      return <WarRoomPanel />
+    case 'revenue':
+      return <RevenuePanel />
+
     case 'overview':
       return (
         <>
@@ -532,13 +565,15 @@ function ContentRouter({ tab }: { tab: string }) {
           )}
         </>
       )
+    case 'cashflow':
+      return <HiveCashflowPanel />
     case 'tasks':
       return <TaskBoardPanel />
     case 'agents':
       return (
         <>
+          <AgentLaneMapPanel />
           <OrchestrationBar />
-          {isLocal && <LocalAgentsDocPanel />}
           <AgentSquadPanelPhase3 />
         </>
       )

@@ -8,6 +8,7 @@ import { SignalPill, getLocalOsStatus, getProviderHealth, getMcHealth } from './
 import { OnboardingChecklistWidget } from './widgets/onboarding-checklist-widget'
 import { EmptyStateLaunchpad } from './empty-state-launchpad'
 import { WidgetGrid } from './widget-grid'
+import { HiveCashflowPanel } from '@/components/panels/hive-cashflow-panel'
 import type { DbStats, ClaudeStats, LogLike, DashboardData } from './widget-primitives'
 
 export function Dashboard() {
@@ -263,6 +264,26 @@ export function Dashboard() {
 
   return (
     <div className="p-5 space-y-4">
+      {/* Blueprint 7: War Room entrypoint from the overview dashboard — owner
+          must be able to reach the live operator channel without typing /war-room. */}
+      <div className="flex flex-wrap gap-2">
+        <a
+          href="/war-room"
+          className="inline-flex items-center gap-2 rounded-lg border border-orange-500/40 bg-orange-500/10 px-4 py-2 text-sm font-semibold text-orange-300 hover:border-orange-400 hover:text-orange-200 transition-colors"
+        >
+          <span className="inline-block w-2 h-2 rounded-full bg-orange-400 animate-pulse" />
+          War Room — live operator channel
+          <span className="text-xs font-mono-tight opacity-60">→</span>
+        </a>
+        <button
+          type="button"
+          onClick={() => navigateToPanel('today')}
+          className="inline-flex items-center gap-2 rounded-lg border border-border bg-card px-4 py-2 text-sm font-medium text-foreground hover:border-primary/40"
+        >
+          Today
+        </button>
+      </div>
+      <HiveCashflowPanel embedded />
       <OnboardingChecklistWidget />
       <EmptyStateLaunchpad
         agentCount={dbStats?.agents.total ?? agents.length}

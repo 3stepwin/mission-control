@@ -24,14 +24,26 @@ interface NavGroup {
   items: NavItem[]
 }
 
+// HIVE Cashflow Operating Blueprint — 7 owner-cockpit panels, in owner priority order.
+// Essential mode (DEFAULT for Garfield) shows ONLY these 7 items. Everything else
+// lives behind the Advanced / Full mode toggle. Do not reorder without updating
+// /Users/minihive/HIVE-AGENTS/MC-100-COMPLIANCE-2026-04-23.md.
 const navGroups: NavGroup[] = [
   {
     id: 'core',
     items: [
-      { id: 'overview', label: 'Overview', icon: <OverviewIcon />, priority: true, essential: true },
+      // Blueprint 7 — visible in Essential mode, in owner priority order.
+      { id: 'today', label: 'Today', icon: <TodayIcon />, priority: true, essential: true },
+      { id: 'pipelines', label: 'Pipelines', icon: <PipelinesIcon />, priority: true, essential: true },
       { id: 'agents', label: 'Agents', icon: <AgentsIcon />, priority: true, essential: true },
-      { id: 'tasks', label: 'Tasks', icon: <TasksIcon />, priority: true, essential: true },
-      { id: 'chat', label: 'Chat', icon: <ChatIcon />, priority: false, essential: true },
+      { id: 'tasks', label: 'Task Board', icon: <TasksIcon />, priority: true, essential: true },
+      { id: 'war-room', label: 'War Room', icon: <WarRoomIcon />, priority: true, essential: true },
+      { id: 'revenue', label: 'Revenue', icon: <TokensIcon />, priority: true, essential: true },
+      { id: 'cashflow', label: 'Cashflow', icon: <CashflowIcon />, priority: true, essential: true },
+
+      // Advanced (Full mode only) — kept mounted, just hidden from Essential.
+      { id: 'overview', label: 'Overview', icon: <OverviewIcon />, priority: false },
+      { id: 'chat', label: 'Chat', icon: <ChatIcon />, priority: false },
       { id: 'channels', label: 'Channels', icon: <ChannelsIcon />, priority: false },
       { id: 'skills', label: 'Skills', icon: <SkillsIcon />, priority: false },
       { id: 'memory', label: 'Memory', icon: <MemoryIcon />, priority: false },
@@ -41,8 +53,8 @@ const navGroups: NavGroup[] = [
     id: 'observe',
     label: 'OBSERVE',
     items: [
-      { id: 'activity', label: 'Activity', icon: <ActivityIcon />, priority: true, essential: true },
-      { id: 'logs', label: 'Logs', icon: <LogsIcon />, priority: false, essential: true },
+      { id: 'activity', label: 'Activity', icon: <ActivityIcon />, priority: false },
+      { id: 'logs', label: 'Logs', icon: <LogsIcon />, priority: false },
       { id: 'cost-tracker', label: 'Cost Tracker', icon: <TokensIcon />, priority: false },
       { id: 'nodes', label: 'Nodes', icon: <NodesIcon />, priority: false },
       { id: 'exec-approvals', label: 'Approvals', icon: <ApprovalsIcon />, priority: false },
@@ -76,12 +88,15 @@ const navGroups: NavGroup[] = [
       },
       { id: 'integrations', label: 'Integrations', icon: <IntegrationsIcon />, priority: false },
       { id: 'debug', label: 'Debug', icon: <DebugIcon />, priority: false },
-      { id: 'settings', label: 'Settings', icon: <SettingsIcon />, priority: false, essential: true },
+      { id: 'settings', label: 'Settings', icon: <SettingsIcon />, priority: false },
     ],
   },
 ]
 
-// Map nav item IDs to translation keys in the 'nav' namespace
+// Map nav item IDs to translation keys in the 'nav' namespace.
+// Blueprint-7 items without explicit keys (today, pipelines, war-room, revenue,
+// cashflow) intentionally fall back to their hard-coded English labels — the
+// owner blueprint is English-first and we don't ship translations for them yet.
 const navItemTranslationKeys: Record<string, string> = {
   overview: 'overview',
   agents: 'agents',
@@ -942,8 +957,10 @@ function ContextSwitcher({ currentUser, isAdmin, isLocal, isConnected, tenants, 
                   onClick={async () => {
                     if (interfaceMode === 'essential') return
                     setInterfaceMode('essential')
-                    const essentialIds = new Set(['overview', 'agents', 'tasks', 'chat', 'activity', 'logs', 'settings'])
-                    if (!essentialIds.has(activeTab)) navigateToPanel('overview')
+                    // Blueprint 7 (keep in sync with navGroups[0].items.essential === true
+                    // and ESSENTIAL_PANELS in [[...panel]]/page.tsx).
+                    const essentialIds = new Set(['today', 'pipelines', 'agents', 'tasks', 'war-room', 'revenue', 'cashflow'])
+                    if (!essentialIds.has(activeTab)) navigateToPanel('today')
                     try { await fetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ settings: { 'general.interface_mode': 'essential' } }) }) } catch {}
                   }}
                   className={`flex items-center gap-1 px-2 py-1 text-[11px] font-medium transition-colors ${
@@ -1225,6 +1242,18 @@ function OverviewIcon() {
       <rect x="9" y="1" width="6" height="6" rx="1" />
       <rect x="1" y="9" width="6" height="6" rx="1" />
       <rect x="9" y="9" width="6" height="6" rx="1" />
+    </svg>
+  )
+}
+
+function CashflowIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2 12h12" />
+      <path d="M4 12V8" />
+      <path d="M8 12V4" />
+      <path d="M12 12V6" />
+      <path d="M3 4h3l2 2 2-3h3" />
     </svg>
   )
 }
@@ -1520,6 +1549,40 @@ function MonitorIcon() {
       <rect x="1" y="2" width="14" height="10" rx="1.5" />
       <polyline points="4,9 6,6 8,8 12,4" />
       <path d="M5 14h6" />
+    </svg>
+  )
+}
+
+// Blueprint 7 — new owner-cockpit icons (Today / Pipelines / War Room).
+function TodayIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="2" y="3" width="12" height="11" rx="1.5" />
+      <path d="M2 6h12M5 2v2M11 2v2" />
+      <circle cx="8" cy="10" r="1.5" fill="currentColor" />
+    </svg>
+  )
+}
+
+function PipelinesIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="3" cy="4" r="1.5" />
+      <circle cx="13" cy="4" r="1.5" />
+      <circle cx="3" cy="12" r="1.5" />
+      <circle cx="13" cy="12" r="1.5" />
+      <path d="M4.5 4h7M4.5 12h7M3 5.5v5M13 5.5v5" />
+    </svg>
+  )
+}
+
+function WarRoomIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2 13V7l6-4 6 4v6" />
+      <path d="M2 13h12" />
+      <circle cx="8" cy="10" r="1.5" fill="currentColor" />
+      <path d="M8 6.5v1" />
     </svg>
   )
 }
