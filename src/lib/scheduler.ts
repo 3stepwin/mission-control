@@ -7,6 +7,8 @@ import { logger } from './logger'
 import { processWebhookRetries } from './webhooks'
 import { syncClaudeSessions } from './claude-sessions'
 import { pruneGatewaySessionsOlderThan, getAgentLiveStatuses } from './sessions'
+import { scanHermesSessions } from './hermes-sessions'
+import { scanCodexSessions } from './codex-sessions'
 import { eventBus } from './event-bus'
 import { syncSkillsFromDisk } from './skill-sync'
 import { syncLocalAgents } from './local-agent-sync'
@@ -211,6 +213,139 @@ async function runHeartbeatCheck(): Promise<{ ok: boolean; message: string }> {
   } catch (err: any) {
     return { ok: false, message: `Heartbeat check failed: ${err.message}` }
   }
+}
+
+/**
+ * Update `last_seen` on every agent that has a live local session
+ * (Claude Code, Hermes, Codex). This is the fleet-health heartbeat —
+ * without it, hermes/claude-code/codex agents with no gateway session
+ * look permanently offline even though they're actively running.
+ *
+ * Matches agents by name, openclawId (from config), or project slug.
+ * Conservative: only bumps `last_seen`; does not flip status unless
+ * the session is active within the last 10 minutes.
+ */
+async function syncLocalSessionHeartbeats(): Promise<number> {
+  const db = getDatabase()
+  const now = Math.floor(Date.now() / 1000)
+  const ACTIVE_WINDOW_SEC = 10 * 60 // 10 minutes
+
+  // Build the set of agent names/slugs that are actively producing sessions.
+  // Each entry is a candidate identifier + a timestamp (ms).
+  const liveSlugs = new Map<string, number>() // normalized key -> lastActivity ms
+
+  const norm = (s: string | null | undefined): string => {
+    if (!s) return ''
+    return String(s).toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
+  }
+
+  const addSlug = (raw: string | null | undefined, lastActivityMs: number) => {
+    const key = norm(raw)
+    if (!key) return
+    const existing = liveSlugs.get(key) || 0
+    if (lastActivityMs > existing) liveSlugs.set(key, lastActivityMs)
+  }
+
+  // Claude Code sessions (from DB, populated by syncClaudeSessions)
+  try {
+    const claudeRows = db.prepare(
+      'SELECT project_slug, session_id, last_message_at, is_active FROM claude_sessions WHERE last_message_at IS NOT NULL'
+    ).all() as Array<{ project_slug: string | null; session_id: string; last_message_at: string | null; is_active: number }>
+    for (const r of claudeRows) {
+      const lastMs = r.last_message_at ? new Date(r.last_message_at).getTime() : 0
+      if (!lastMs) continue
+      addSlug(r.project_slug, lastMs)
+    }
+  } catch {
+    // claude_sessions table may not exist on fresh installs
+  }
+
+  // Hermes sessions
+  try {
+    const hermesRows = scanHermesSessions(200)
+    for (const s of hermesRows) {
+      const lastMs = s.lastMessageAt ? new Date(s.lastMessageAt).getTime() : 0
+      if (!lastMs) continue
+      addSlug('hermes', lastMs)
+      if (s.title) addSlug(s.title, lastMs)
+    }
+  } catch {
+    // Hermes DB may be missing
+  }
+
+  // Codex sessions
+  try {
+    const codexRows = scanCodexSessions(200)
+    for (const s of codexRows) {
+      const lastMs = s.lastMessageAt ? new Date(s.lastMessageAt).getTime() : 0
+      if (!lastMs) continue
+      addSlug(s.projectSlug, lastMs)
+      addSlug('codex', lastMs)
+    }
+  } catch {
+    // Codex sessions may be unavailable
+  }
+
+  if (liveSlugs.size === 0) return 0
+
+  // Pull all non-hidden agents and try to match.
+  const agents = db.prepare('SELECT id, name, config, status, last_seen FROM agents WHERE hidden = 0').all() as Array<{
+    id: number
+    name: string
+    config: string | null
+    status: string
+    last_seen: number | null
+  }>
+
+  const updateLastSeen = db.prepare(
+    'UPDATE agents SET last_seen = ?, updated_at = ? WHERE id = ?'
+  )
+  const updateLastSeenAndStatus = db.prepare(
+    "UPDATE agents SET last_seen = ?, status = CASE WHEN status = 'offline' THEN 'idle' ELSE status END, updated_at = ? WHERE id = ?"
+  )
+
+  let refreshed = 0
+
+  db.transaction(() => {
+    for (const agent of agents) {
+      const candidates = new Set<string>()
+      candidates.add(norm(agent.name))
+
+      if (agent.config) {
+        try {
+          const cfg = JSON.parse(agent.config) as Record<string, unknown>
+          if (typeof cfg.openclawId === 'string') candidates.add(norm(cfg.openclawId))
+          if (typeof cfg.workspace === 'string') candidates.add(norm(cfg.workspace.split('/').pop() || ''))
+          if (typeof cfg.agentDir === 'string') candidates.add(norm(cfg.agentDir.split('/').pop() || ''))
+        } catch {
+          // unparseable config is fine
+        }
+      }
+
+      let bestLastMs = 0
+      for (const key of candidates) {
+        if (!key) continue
+        const ms = liveSlugs.get(key) || 0
+        if (ms > bestLastMs) bestLastMs = ms
+      }
+
+      if (bestLastMs === 0) continue
+
+      const bestLastSec = Math.floor(bestLastMs / 1000)
+      // Only update if this is newer than the stored last_seen
+      if ((agent.last_seen || 0) >= bestLastSec) continue
+
+      const isRecentlyActive = now - bestLastSec < ACTIVE_WINDOW_SEC
+      if (isRecentlyActive && agent.status === 'offline') {
+        updateLastSeenAndStatus.run(bestLastSec, now, agent.id)
+      } else {
+        updateLastSeen.run(bestLastSec, now, agent.id)
+      }
+      refreshed++
+    }
+  })()
+
+  return refreshed
 }
 
 /** Sync live agent statuses from gateway session files into the DB */
@@ -442,7 +577,12 @@ async function tick() {
       const result = id === 'auto_backup' ? await runBackup()
         : id === 'agent_heartbeat' ? await runHeartbeatCheck()
         : id === 'webhook_retry' ? await processWebhookRetries()
-        : id === 'claude_session_scan' ? await syncClaudeSessions()
+        : id === 'claude_session_scan' ? await syncClaudeSessions().then(async r => {
+            // After scanning sessions, bump last_seen on matching agents so
+            // the /agents page doesn't show 50 offline while 56 sessions are live.
+            const bumped = await syncLocalSessionHeartbeats().catch(() => 0)
+            return { ok: r.ok, message: bumped > 0 ? `${r.message} | Heartbeats bumped: ${bumped}` : r.message }
+          })
         : id === 'skill_sync' ? await syncSkillsFromDisk()
         : id === 'local_agent_sync' ? await syncLocalAgents()
         : id === 'gateway_agent_sync' ? await syncAgentsFromConfig('scheduled').then(async r => {
@@ -515,7 +655,10 @@ export async function triggerTask(taskId: string): Promise<{ ok: boolean; messag
   if (taskId === 'auto_cleanup') return runCleanup()
   if (taskId === 'agent_heartbeat') return runHeartbeatCheck()
   if (taskId === 'webhook_retry') return processWebhookRetries()
-  if (taskId === 'claude_session_scan') return syncClaudeSessions()
+  if (taskId === 'claude_session_scan') return syncClaudeSessions().then(async r => {
+    const bumped = await syncLocalSessionHeartbeats().catch(() => 0)
+    return { ok: r.ok, message: bumped > 0 ? `${r.message} | Heartbeats bumped: ${bumped}` : r.message }
+  })
   if (taskId === 'skill_sync') return syncSkillsFromDisk()
   if (taskId === 'local_agent_sync') return syncLocalAgents()
   if (taskId === 'gateway_agent_sync') return syncAgentsFromConfig('manual').then(r => ({ ok: true, message: `Gateway sync: ${r.created} created, ${r.updated} updated, ${r.synced} total` }))
