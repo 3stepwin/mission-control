@@ -1,10 +1,11 @@
 'use client'
 
 import { useTranslations } from 'next-intl'
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useMissionControl } from '@/store'
 import { useSmartPoll } from '@/lib/use-smart-poll'
+import { useMcLiveStream, liveBadgeLabel } from '@/lib/use-mc-live-stream'
 
 import { createClientLogger } from '@/lib/client-logger'
 
@@ -417,6 +418,12 @@ export function TaskBoardPanel() {
   const [isSpawning, setIsSpawning] = useState(false)
   const [gnapStatus, setGnapStatus] = useState<{ enabled: boolean; taskCount?: number; lastSync?: string } | null>(null)
   const [gnapSyncing, setGnapSyncing] = useState(false)
+  // Foundation Ledger view toggle. When 'ledger', the kanban renders real
+  // operating rows from /Users/minihive/HIVE-AGENTS/SHARED-TASKBOARD.md via
+  // /api/war-room/taskboard. The existing MC-internal task kanban stays on 'mc'.
+  const [viewMode, setViewMode] = useState<'mc' | 'ledger'>('mc')
+  const [ledgerRows, setLedgerRows] = useState<Array<{ status: string; owner: string; task: string; artifact: string; timestamp: string }>>([])
+  const [ledgerLoading, setLedgerLoading] = useState(false)
   const isLocal = dashboardMode === 'local'
   const dragCounter = useRef(0)
   const selectedTaskIdFromUrl = Number.parseInt(searchParams.get('taskId') || '', 10)
@@ -552,17 +559,111 @@ export function TaskBoardPanel() {
     }
   }, [loading, selectedTask, selectedTaskIdFromUrl, setSelectedTask, tasks])
 
-  // Poll as SSE fallback — pauses when SSE is delivering events
-  useSmartPoll(fetchData, 30000, { pauseWhenSseConnected: true })
+  // Poll as SSE fallback — pauses when SSE is delivering events.
+  // Bumped to 60s because the MC live stream (taskboard-row + outbound-send)
+  // now drives the fast path below via useMcLiveStream.
+  useSmartPoll(fetchData, 60000, { pauseWhenSseConnected: true })
 
-  // Group tasks by status, overriding for awaiting_owner detection
+  // Live refetch on taskboard/outbound events fanned via /api/war-room/stream.
+  // Handlers are debounced to 500ms inside the hook so an outbound burst
+  // (e.g. 10 sends in 200ms) refetches the board once, not ten times.
+  const mcStreamHandlers = useMemo(
+    () => ({
+      'taskboard-row': () => fetchData(),
+      'outbound-send': () => fetchData(),
+    }),
+    [fetchData],
+  )
+  const { status: mcStreamStatus } = useMcLiveStream({ on: mcStreamHandlers })
+  const mcStreamBadge = liveBadgeLabel(mcStreamStatus)
+
+  // Group tasks by status, overriding for awaiting_owner detection.
+  // Also normalize legacy statuses from older DB rows (queued/pending/completed) so
+  // kanban columns do not silently hide tasks that predate the current status union.
+  const normalizeLegacyStatus = (raw: string): string => {
+    switch (raw) {
+      case 'queued':
+      case 'pending':
+        return 'backlog'
+      case 'completed':
+        return 'done'
+      case 'in-progress':
+        return 'in_progress'
+      default:
+        return raw
+    }
+  }
   const tasksByStatus = statusColumns.reduce((acc, column) => {
     acc[column.key] = tasks.filter(task => {
-      const effectiveStatus = detectAwaitingOwner(task) ? 'awaiting_owner' : task.status
+      const baseStatus = normalizeLegacyStatus(task.status as string)
+      const effectiveStatus = detectAwaitingOwner(task) ? 'awaiting_owner' : baseStatus
       return effectiveStatus === column.key
     })
     return acc
   }, {} as Record<string, Task[]>)
+
+  // Foundation Ledger: fetch SHARED-TASKBOARD.md rows via /api/war-room/taskboard.
+  // Refetches when viewMode flips to 'ledger', on taskboard-row SSE events (handler below),
+  // and on explicit refresh. No auth changes — same viewer+ role as /api/tasks.
+  const fetchLedger = useCallback(async () => {
+    setLedgerLoading(true)
+    try {
+      const res = await fetch('/api/war-room/taskboard')
+      if (!res.ok) {
+        setLedgerRows([])
+        return
+      }
+      const data = await res.json()
+      setLedgerRows(Array.isArray(data.rows) ? data.rows : [])
+    } catch {
+      setLedgerRows([])
+    } finally {
+      setLedgerLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (viewMode === 'ledger') {
+      fetchLedger()
+    }
+  }, [viewMode, fetchLedger])
+
+  // Also refresh ledger when a new taskboard row streams in (piggybacks on existing SSE handler).
+  useEffect(() => {
+    if (viewMode !== 'ledger') return
+    const id = setInterval(fetchLedger, 30000)
+    return () => clearInterval(id)
+  }, [viewMode, fetchLedger])
+
+  // Ledger kanban columns: CLAIM → Pending, PROGRESS → In Progress, SHIPPED → Done,
+  // BLOCKED → Blocked, DISPATCH/DIRECTIVE/CORRECTION → Directive, CHATTER (💬, 🟢, 🆓, 🔔, 🧪) → Chatter.
+  const LEDGER_COLUMNS = [
+    { key: 'pending', title: 'Pending (🔄 CLAIM)', color: 'bg-slate-500/20 text-slate-300' },
+    { key: 'in_progress', title: 'In Progress (🔄 PROGRESS)', color: 'bg-yellow-500/20 text-yellow-400' },
+    { key: 'blocked', title: 'Blocked (⏸)', color: 'bg-red-500/20 text-red-400' },
+    { key: 'directive', title: 'Directive (🛑)', color: 'bg-orange-500/20 text-orange-400' },
+    { key: 'done', title: 'Done (✅ SHIPPED)', color: 'bg-green-500/20 text-green-400' },
+    { key: 'chatter', title: 'Chatter (💬/🟢/🆓/🔔)', color: 'bg-secondary text-foreground' },
+  ] as const
+
+  const classifyLedgerRow = (row: { status: string; task: string }): string => {
+    const s = row.status || ''
+    const t = (row.task || '').toLowerCase()
+    if (s.includes('✅')) return 'done'
+    if (s.includes('⏸')) return 'blocked'
+    if (s.includes('🛑')) return 'directive'
+    if (s.includes('🔄')) {
+      if (t.startsWith('progress')) return 'in_progress'
+      return 'pending'
+    }
+    // Everything else (💬, 🟢, 🆓, 🔔, 🧪, ⚠️) → chatter
+    return 'chatter'
+  }
+
+  const ledgerByStatus = LEDGER_COLUMNS.reduce((acc, col) => {
+    acc[col.key] = ledgerRows.filter(r => classifyLedgerRow(r) === col.key)
+    return acc
+  }, {} as Record<string, Array<{ status: string; owner: string; task: string; artifact: string; timestamp: string }>>)
 
   // Drag and drop handlers
   const handleDragStart = (e: React.DragEvent, task: Task) => {
@@ -816,7 +917,39 @@ export function TaskBoardPanel() {
             </svg>
           </div>
         </div>
-        <div className="flex gap-2">
+        <div className="flex items-center gap-2">
+          <span
+            className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-widest ${
+              mcStreamBadge.tone === 'good'
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                : mcStreamBadge.tone === 'watch'
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                  : 'border-border text-muted-foreground'
+            }`}
+            title={`SSE stream: ${mcStreamStatus}`}
+          >
+            {mcStreamBadge.label}
+          </span>
+          <div className="inline-flex rounded-md border border-border bg-surface-0 p-0.5 text-xs" role="tablist" aria-label="Task board view">
+            <button
+              role="tab"
+              aria-selected={viewMode === 'mc'}
+              onClick={() => setViewMode('mc')}
+              className={`px-2.5 py-1 rounded-sm font-medium transition-colors ${viewMode === 'mc' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+              title="Mission Control internal tasks (SQLite)"
+            >
+              MC Tasks
+            </button>
+            <button
+              role="tab"
+              aria-selected={viewMode === 'ledger'}
+              onClick={() => setViewMode('ledger')}
+              className={`px-2.5 py-1 rounded-sm font-medium transition-colors ${viewMode === 'ledger' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}
+              title="Foundation Ledger from SHARED-TASKBOARD.md"
+            >
+              Foundation Ledger
+            </button>
+          </div>
           <Button variant="outline" onClick={() => setShowProjectManager(true)}>
             {t('projects')}
           </Button>
@@ -828,7 +961,7 @@ export function TaskBoardPanel() {
           <Button onClick={() => setShowCreateModal(true)}>
             {t('newTask')}
           </Button>
-          <Button variant="ghost" size="icon-sm" onClick={fetchData} title={t('refresh')}>
+          <Button variant="ghost" size="icon-sm" onClick={viewMode === 'ledger' ? fetchLedger : fetchData} title={t('refresh')}>
             <svg className="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
               <path d="M1.5 8a6.5 6.5 0 0 1 11.25-4.5M14.5 8a6.5 6.5 0 0 1-11.25 4.5" />
               <path d="M13.5 2v3h-3M2.5 14v-3h3" />
@@ -930,7 +1063,72 @@ export function TaskBoardPanel() {
         </div>
       )}
 
+      {/* Foundation Ledger Kanban — real operating rows from SHARED-TASKBOARD.md */}
+      {viewMode === 'ledger' && (
+        <div className="flex-1 min-h-0 flex gap-4 p-4 overflow-x-auto" role="region" aria-label="Foundation Ledger">
+          {LEDGER_COLUMNS.map(column => {
+            const rows = ledgerByStatus[column.key] || []
+            return (
+              <div
+                key={column.key}
+                role="region"
+                aria-label={`${column.title}, ${rows.length} rows`}
+                className="flex-1 min-w-80 min-h-0 bg-surface-0 border border-border/60 rounded-xl flex flex-col"
+              >
+                <div className={`${column.color} px-4 py-3 rounded-t-xl flex justify-between items-center border-b border-border/30`}>
+                  <h3 className="font-semibold text-sm tracking-wide">{column.title}</h3>
+                  <span className="text-xs font-mono bg-white/10 px-2 py-0.5 rounded-md min-w-[1.75rem] text-center">
+                    {rows.length}
+                  </span>
+                </div>
+                <div className="flex-1 p-2.5 space-y-2.5 min-h-32 h-full overflow-y-auto">
+                  {ledgerLoading && rows.length === 0 && (
+                    <div className="text-xs text-muted-foreground text-center py-6">Loading ledger…</div>
+                  )}
+                  {!ledgerLoading && rows.length === 0 && (
+                    <div className="text-xs text-muted-foreground text-center py-6">No rows</div>
+                  )}
+                  {rows.map((row, idx) => {
+                    const taskLine = row.task || ''
+                    const firstColon = taskLine.indexOf(':')
+                    const heading = firstColon > 0 && firstColon < 40 ? taskLine.slice(0, firstColon) : (row.status || '').trim()
+                    const title = firstColon > 0 && firstColon < 40 ? taskLine.slice(firstColon + 1).trim() : taskLine
+                    return (
+                      <div
+                        key={`${row.timestamp}-${idx}-${row.owner}`}
+                        className="group bg-card rounded-lg p-3 border border-border/40 shadow-sm hover:shadow-md hover:border-border/70 transition-all duration-200 border-l-4 border-l-primary/60"
+                      >
+                        <div className="flex items-start justify-between gap-2 mb-1">
+                          <span className="text-[10px] uppercase tracking-widest font-mono px-1.5 py-0.5 rounded bg-surface-2 text-muted-foreground">
+                            {heading || 'row'}
+                          </span>
+                          <span className="text-[10px] font-mono text-muted-foreground shrink-0" title={row.artifact}>
+                            {row.owner}
+                          </span>
+                        </div>
+                        <h4 className="text-foreground font-medium text-sm leading-snug line-clamp-3 mb-1">
+                          {title || '(empty)'}
+                        </h4>
+                        {row.artifact && (
+                          <p className="text-xs text-muted-foreground line-clamp-3 mt-1">{row.artifact}</p>
+                        )}
+                        {row.timestamp && (
+                          <div className="mt-2 text-[10px] text-muted-foreground/70 font-mono truncate" title={row.timestamp}>
+                            {row.timestamp}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
       {/* Kanban Board */}
+      {viewMode === 'mc' && (
       <div className="flex-1 min-h-0 flex gap-4 p-4 overflow-x-auto" role="region" aria-label={t('taskBoard')}>
         {statusColumns.map(column => (
           <div
@@ -1136,6 +1334,7 @@ export function TaskBoardPanel() {
           </div>
         ))}
       </div>
+      )}
 
       {/* Claude Code Tasks */}
       <ClaudeCodeTasksSection />
