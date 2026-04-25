@@ -137,11 +137,14 @@ function scanLocalAgents(): DiskAgent[] {
       }
 
       // --- Flat .md agent files (Claude Code format) ---
+      // Require YAML frontmatter with an explicit `name` field — otherwise
+      // treat the file as a doc/SOP (e.g. BOOTSTRAP.md, HEARTBEAT.md) and skip.
       if (stat.isFile() && entry.endsWith('.md') && entry !== 'CLAUDE.md' && entry !== 'AGENTS.md') {
         try {
           const content = readFileSync(fullPath, 'utf8')
           const { frontmatter, body } = parseYamlFrontmatter(content)
-          const agentName = frontmatter.name || entry.replace(/\.md$/, '')
+          if (!frontmatter.name) continue
+          const agentName = frontmatter.name
           if (seen.has(agentName)) continue
           seen.add(agentName)
 

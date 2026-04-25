@@ -165,10 +165,13 @@ async function runHeartbeatCheck(): Promise<{ ok: boolean; message: string }> {
     const timeoutMinutes = getSettingNumber('general.agent_timeout_minutes', 10)
     const threshold = now - timeoutMinutes * 60
 
-    // Find agents that are not offline but haven't been seen recently
+    // Find agents that are not offline but haven't been seen recently.
+    // Only apply to locally-discovered agents — Paperclip-managed chiefs and
+    // manually-created external agents are governed by their own heartbeat
+    // systems (Paperclip scheduler, chief-heartbeats JSONL, etc.).
     const staleAgents = db.prepare(`
       SELECT id, name, status, last_seen FROM agents
-      WHERE status != 'offline' AND (last_seen IS NULL OR last_seen < ?)
+      WHERE status != 'offline' AND (last_seen IS NULL OR last_seen < ?) AND source = 'local'
     `).all(threshold) as Array<{ id: number; name: string; status: string; last_seen: number | null }>
 
     if (staleAgents.length === 0) {

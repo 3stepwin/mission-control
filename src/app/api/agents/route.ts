@@ -209,7 +209,7 @@ function mergePaperclipAgents(
         overallFreshestMs > mcLastSeenMs && overallFreshestMs > 0
           ? Math.floor(overallFreshestMs / 1000)
           : existing.last_seen;
-      const overlayStatus = isFreshlyAlive ? 'idle' : existing.status;
+      const overlayStatus = isFreshlyAlive ? 'idle' : effectiveStatus;
       Object.assign(existing, {
         ...paperclipPatch,
         last_seen: overlayLastSeen,

@@ -40,6 +40,13 @@ if [[ -f "$PROJECT_ROOT/.env" ]]; then
   set +a
 fi
 
+# Source .env.local after .env so local overrides take effect
+if [[ -f "$PROJECT_ROOT/.env.local" ]]; then
+  set -a
+  . "$PROJECT_ROOT/.env.local"
+  set +a
+fi
+
 # HIVE data dir (overridable). Defaults to project-local .data so the fork
 # still works on fresh clones without a HIVE environment.
 export MISSION_CONTROL_DATA_DIR="${MISSION_CONTROL_DATA_DIR:-$PROJECT_ROOT/.data}"
