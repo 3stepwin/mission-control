@@ -2,8 +2,8 @@ import { chromium } from '@playwright/test';
 import path from 'path';
 
 const BASE_URL = 'http://localhost:3100';
-const USERNAME = 'admin';
-const PASSWORD = 'mc-screenshots-2026';
+const USERNAME = process.env.MC_SCREENSHOT_USER || process.env.AUTH_USER;
+const PASSWORD = process.env.MC_SCREENSHOT_PASS || process.env.AUTH_PASS;
 const OUTPUT_DIR = path.join(__dirname, '..', 'docs');
 
 const PANELS: [string, string][] = [
@@ -19,6 +19,10 @@ const PANELS: [string, string][] = [
 ];
 
 async function main() {
+  if (!USERNAME || !PASSWORD) {
+    throw new Error('Missing MC_SCREENSHOT_USER/MC_SCREENSHOT_PASS or AUTH_USER/AUTH_PASS for screenshot capture.');
+  }
+
   const browser = await chromium.launch({ headless: true });
   const ctx = await browser.newContext({
     viewport: { width: 1440, height: 900 },

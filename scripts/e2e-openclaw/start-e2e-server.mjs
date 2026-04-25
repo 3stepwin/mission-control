@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import net from 'node:net'
 import path from 'node:path'
 import process from 'node:process'
@@ -190,8 +191,8 @@ const gatewayPort = String(await findAvailablePort(gatewayHost))
 const baseEnv = {
   ...process.env,
   API_KEY: process.env.API_KEY || 'test-api-key-e2e-12345',
-  AUTH_USER: process.env.AUTH_USER || 'admin',
-  AUTH_PASS: process.env.AUTH_PASS || 'admin',
+  AUTH_USER: process.env.AUTH_USER || `e2e-${randomBytes(4).toString('hex')}`,
+  AUTH_PASS: process.env.AUTH_PASS || `e2e-${randomBytes(18).toString('base64url')}`,
   HOSTNAME: '127.0.0.1',
   PORT: '3005',
   MISSION_CONTROL_TEST_MODE: process.env.MISSION_CONTROL_TEST_MODE || '1',
